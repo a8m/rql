@@ -1052,3 +1052,34 @@ func mustParseTime(layout, s string) time.Time {
 	t, _ := time.Parse(layout, s)
 	return t
 }
+
+func TestInitRecursiveModel(t *testing.T) {
+	type user struct {
+		Manager *user
+		Name    string `rql:"filter"`
+	}
+	type model struct {
+		Author   *user
+		Reviewer *user
+	}
+
+	columns := 0
+	p, err := NewParser(Config{
+		Model: model{},
+		ColumnFn: func(name string) string {
+			columns++
+			if columns > 2 {
+				t.Fatalf("unexpected traversal of recursive field %q", name)
+			}
+			return Column(name)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"author_name", "reviewer_name"} {
+		if p.fields[name] == nil {
+			t.Errorf("missing field %q", name)
+		}
+	}
+}
