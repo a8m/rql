@@ -2,7 +2,6 @@ package rql
 
 import (
 	"bytes"
-	"container/list"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -223,31 +222,35 @@ func Column(s string) string {
 	return b.String()
 }
 
-// init initializes the parser parsing state. it scans the fields
-// in a breath-first-search order and for each one of the field calls parseField.
+// init registers tagged fields, skipping cycles in the current model path.
 func (p *Parser) init() error {
-	t := indirect(reflect.TypeOf(p.Model))
-	l := list.New()
-	for i := 0; i < t.NumField(); i++ {
-		l.PushFront(t.Field(i))
+	return p.walkFields(indirect(reflect.TypeOf(p.Model)), "", make(map[reflect.Type]bool))
+}
+
+func (p *Parser) walkFields(t reflect.Type, prefix string, path map[reflect.Type]bool) error {
+	if path[t] {
+		return nil
 	}
-	for l.Len() > 0 {
-		f := l.Remove(l.Front()).(reflect.StructField)
-		_, ok := f.Tag.Lookup(p.TagName)
-		switch t := indirect(f.Type); {
-		// no matter what the type of this field. if it has a tag,
-		// it is probably a filterable or sortable.
-		case ok:
+	path[t] = true
+	defer delete(path, t)
+
+	// Preserve the traversal order of the original stack.
+	for i := t.NumField() - 1; i >= 0; i-- {
+		f := t.Field(i)
+		f.Name = prefix + f.Name
+		_, tagged := f.Tag.Lookup(p.TagName)
+		switch typ := indirect(f.Type); {
+		case tagged:
 			if err := p.parseField(f); err != nil {
 				return err
 			}
-		case t.Kind() == reflect.Struct:
-			for i := 0; i < t.NumField(); i++ {
-				f1 := t.Field(i)
-				if !f.Anonymous {
-					f1.Name = f.Name + p.FieldSep + f1.Name
-				}
-				l.PushFront(f1)
+		case typ.Kind() == reflect.Struct:
+			next := ""
+			if !f.Anonymous {
+				next = f.Name + p.FieldSep
+			}
+			if err := p.walkFields(typ, next, path); err != nil {
+				return err
 			}
 		case f.Anonymous:
 			p.Log("ignore embedded field %q that is not struct type", f.Name)
